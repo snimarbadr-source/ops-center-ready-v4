@@ -1,0 +1,421 @@
+(() => {
+  'use strict';
+
+  const $ = (id) => document.getElementById(id);
+
+  const imageInput = $('imageInput');
+  const pasteZone = $('pasteZone');
+  const previewCanvas = $('previewCanvas');
+  const progressText = $('progressText');
+  const bar = $('bar');
+
+  const textInput = $('textInput');
+  const importTextBtn = $('importTextBtn');
+  const copyImportBtn = $('copyImportBtn');
+
+  const receiverName = $('receiverName');
+  const receiverCode = $('receiverCode');
+  const deputyName = $('deputyName');
+  const deputyCode = $('deputyCode');
+
+  const addRowBtn = $('addRowBtn');
+  const rowsBody = $('rowsBody');
+  const clearImageBtn = $('clearImageBtn');
+  const clearAllBtn = $('clearAllBtn');
+
+  const finalOut = $('finalOut');
+  const copyFinalBtn = $('copyFinalBtn');
+
+  const modal = $('modal');
+  const closeModalBtn = $('closeModalBtn');
+  const saveRowBtn = $('saveRowBtn');
+  const mName = $('mName');
+  const mCode = $('mCode');
+  const mLoc = $('mLoc');
+  const mState = $('mState');
+
+  const LOCS = ['لوس','ساندي','بوليتو'];
+  const STATES = ['في الميدان','مشغول - اختبار','مشغول - تدريب','خارج الخدمة'];
+
+  let rows = []; // {id,name,code,loc,state}
+  let editId = null;
+
+  function uid(){ return Math.random().toString(36).slice(2,10) + Date.now().toString(36).slice(2,6); }
+
+  function setProgress(p){
+    const v = Math.max(0, Math.min(100, Math.round(p)));
+    progressText.textContent = v + '%';
+    bar.style.setProperty('--w', v + '%');
+  }
+
+  function sanitizeCode(s){
+    return (s||'').toString().toUpperCase().replace(/[^A-Z0-9-]/g,'').replace(/-+/g,'-').trim();
+  }
+
+  function sanitizeArabicName(s){
+    const t = (s||'').toString()
+      .replace(/[\u200e\u200f\u202a-\u202e]/g,'')
+      .replace(/[~`!@#$%^&*()_+=\[\]{};:'\"\\|<>/?،,.؟…]/g,' ')
+      .replace(/\d+/g,' ')
+      .replace(/\s+/g,' ')
+      .trim();
+    // keep arabic letters and spaces
+    const only = t.replace(/[^\u0600-\u06FF\s]/g,' ').replace(/\s+/g,' ').trim();
+    return only || t;
+  }
+
+  // Accept DA, DS, AD, D, N, C, T, V, A with optional dash
+  function bestCodeFromString(text){
+    const raw = (text||'').toString().toUpperCase();
+    const s = raw.replace(/[\u200e\u200f\u202a-\u202e]/g,'').replace(/\s+/g,' ').trim();
+
+    const m1 = s.match(/\b(DS|DA|AD|D|N|C|T|V|A)\s*-?\s*(\d{1,3})\b/);
+    if (m1) return (m1[1] + m1[2]).replace(/\s+/g,'');
+
+    const m2 = s.replace(/\s+/g,'').match(/\b(DS|DA|AD|D|N|C|T|V|A)-?(\d{1,3})\b/);
+    if (m2) return (m2[1] + m2[2]);
+
+    return '';
+  }
+
+  function parsePairs(text){
+    const out=[];
+    const lines = (text||'').split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+
+    for (const ln0 of lines){
+      const ln = ln0.replace(/[•·●]/g,' ').replace(/\s+/g,' ').trim();
+      const parts = ln.split('|').map(x=>x.trim()).filter(Boolean);
+      let name='', code='';
+
+      if (parts.length>=2){
+        name = sanitizeArabicName(parts[0]);
+        code = bestCodeFromString(parts[1]) || bestCodeFromString(ln) || sanitizeCode(parts[1]);
+      } else {
+        code = bestCodeFromString(ln);
+        if (!code){
+          const tok = ln.toUpperCase().match(/\b(DS|DA|AD|D|N|C|T|V|A)\b\s*-?\s*\b(\d{1,3})\b/);
+          if (tok) code = (tok[1] + tok[2]);
+        }
+        code = code || bestCodeFromString(sanitizeCode(ln));
+        name = sanitizeArabicName(ln.replace(new RegExp(code,'i'),' '));
+      }
+
+      code = bestCodeFromString(code) || sanitizeCode(code);
+      if (!name || !code) continue;
+      out.push({ id: uid(), name, code, loc: 'لوس', state: 'في الميدان' });
+    }
+    return out;
+  }
+
+  function upsertRow(r){
+    const code = sanitizeCode(r.code) || bestCodeFromString(r.code);
+    const name = sanitizeArabicName(r.name);
+    if (!code || !name) return;
+    const idx = rows.findIndex(x => sanitizeCode(x.code) === sanitizeCode(code));
+    const item = { id: r.id || uid(), name, code, loc: LOCS.includes(r.loc)? r.loc:'لوس', state: STATES.includes(r.state)? r.state:'جاهز' };
+    if (idx>=0) rows[idx] = { ...rows[idx], ...item };
+    else rows.push(item);
+  }
+
+  function removeRow(id){
+    rows = rows.filter(r=>r.id !== id);
+  }
+
+  function openModal(mode, row){
+    modal.classList.remove('hidden');
+    editId = row?.id || null;
+    mName.value = row?.name || '';
+    mCode.value = row?.code || '';
+    mLoc.value = row?.loc || 'لوس';
+    mState.value = row?.state || 'في الميدان';
+    mName.focus();
+  }
+  function closeModal(){
+    modal.classList.add('hidden');
+    editId = null;
+  }
+
+  function statePill(state){
+    const s = state || 'في الميدان';
+    let cls = 'field';
+    if (s === 'مشغول - اختبار') cls = 'busy1';
+    else if (s === 'مشغول - تدريب') cls = 'busy2';
+    else if (s === 'خارج الخدمة') cls = 'out';
+    return `<span class="pill ${cls}">${s}</span>`;
+  }
+
+  function renderRows(){
+    rowsBody.innerHTML = rows.map(r => `
+      <tr>
+        <td data-label="الكود">${escapeHtml(r.code)}</td>
+        <td data-label="الاسم">${escapeHtml(r.name)}</td>
+        <td data-label="الموقع">
+          <select data-act="loc" data-id="${r.id}" class="in" style="padding:8px 10px">
+            ${LOCS.map(l => `<option value="${l}" ${l===r.loc?'selected':''}>${l}</option>`).join('')}
+          </select>
+        </td>
+        <td data-label="الحالة">
+          <select data-act="state" data-id="${r.id}" class="in" style="padding:8px 10px">
+            ${STATES.map(s => `<option value="${s}" ${s===r.state?'selected':''}>${s}</option>`).join('')}
+          </select>
+          <div style="margin-top:6px">${statePill(r.state)}</div>
+        </td>
+        <td style="white-space:nowrap">
+          <button class="smallBtn" data-act="edit" data-id="${r.id}">تعديل</button>
+          <button class="smallBtn danger" data-act="del" data-id="${r.id}">حذف</button>
+        </td>
+      </tr>
+    `).join('');
+    updateFinal();
+  }
+
+  function updateFinal(){
+    const recN = sanitizeArabicName(receiverName.value);
+    const recC = sanitizeCode(receiverCode.value) || bestCodeFromString(receiverCode.value);
+    const depN = sanitizeArabicName(deputyName.value);
+    const depC = sanitizeCode(deputyCode.value) || bestCodeFromString(deputyCode.value);
+
+    // Count field units: everyone except receiver (and also exclude خارج الخدمة)
+    const active = rows.filter(r => r.state !== 'خارج الخدمة');
+    const count = active.length;
+
+    const byLoc = {
+      'لوس': rows.filter(r=>r.loc==='لوس' && r.state!=='خارج الخدمة'),
+      'ساندي': rows.filter(r=>r.loc==='ساندي' && r.state!=='خارج الخدمة'),
+      'بوليتو': rows.filter(r=>r.loc==='بوليتو' && r.state!=='خارج الخدمة'),
+    };
+    const outOfService = rows.filter(r=>r.state==='خارج الخدمة');
+
+    const lines = [];
+    lines.push('📌 استلام العمليات 📌\n');
+    lines.push(`المستلم : ${recN || ''}${recC ? ' | ' + recC : ''}\n`);
+    lines.push(`النائب : ${depN || ''}${depC ? ' | ' + depC : ''}\n`);
+    lines.push(`عدد و اسماء الوحدات الاسعافيه في الميدان :{${count}}\n`);
+
+    lines.push('🏥 مستشفى لوس');
+    byLoc['لوس'].forEach(r => lines.push(`${r.name} | ${r.code}${(r.state && r.state.startsWith('مشغول')) ? ` ( ${r.state} )` : ''}`));
+    lines.push('');
+    lines.push('🏥 مستشفى ساندي');
+    byLoc['ساندي'].forEach(r => lines.push(`${r.name} | ${r.code}${(r.state && r.state.startsWith('مشغول')) ? ` ( ${r.state} )` : ''}`));
+    lines.push('');
+    lines.push('🏥 مستشفى بوليتو');
+    byLoc['بوليتو'].forEach(r => lines.push(`${r.name} | ${r.code}${(r.state && r.state.startsWith('مشغول')) ? ` ( ${r.state} )` : ''}`));
+    lines.push('');
+    lines.push(`خارج الخدمة : (${outOfService.length})`);
+    outOfService.forEach(r => lines.push(`${r.name} | ${r.code}`));
+    lines.push('');
+
+    lines.push('🎙️ تم استلام العمليات و جاهزون للتعامل مع البلاغات\n');
+    lines.push('الملاحظات : تحديث');
+    finalOut.textContent = lines.join('\n');
+  }
+
+  function escapeHtml(str){
+    return (str||'').toString()
+      .replaceAll('&','&amp;')
+      .replaceAll('<','&lt;')
+      .replaceAll('>','&gt;')
+      .replaceAll('"','&quot;')
+      .replaceAll("'",'&#039;');
+  }
+
+  // Clipboard helpers
+  async function copyText(text){
+    try{
+      await navigator.clipboard.writeText(text);
+      toast('تم النسخ');
+    }catch{
+      // fallback
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+      toast('تم النسخ');
+    }
+  }
+
+  function toast(msg){
+    // minimal toast
+    const el = document.createElement('div');
+    el.textContent = msg;
+    el.style.cssText = 'position:fixed;left:12px;bottom:12px;background:rgba(0,0,0,.75);color:#fff;padding:10px 12px;border-radius:12px;z-index:99;font-weight:800';
+    document.body.appendChild(el);
+    setTimeout(()=>{ el.remove(); }, 1200);
+  }
+
+  // OCR (tesseract.js) - optional, loads only when needed
+  let workerPromise = null;
+
+  async function ensureWorker(){
+    if (workerPromise) return workerPromise;
+    workerPromise = (async ()=>{
+      // Load tesseract from CDN
+      await loadScript('https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js');
+      const { createWorker } = window.Tesseract || {};
+      if (!createWorker) throw new Error('Tesseract not loaded');
+      const w = await createWorker('ara+eng', 1, { logger: m => {
+        if (m?.progress != null) setProgress(m.progress*100);
+      }});
+      return w;
+    })();
+    return workerPromise;
+  }
+
+  function loadScript(src){
+    return new Promise((resolve,reject)=>{
+      const s = document.createElement('script');
+      s.src = src;
+      s.async = true;
+      s.onload = () => resolve();
+      s.onerror = () => reject(new Error('Failed to load '+src));
+      document.head.appendChild(s);
+    });
+  }
+
+  function drawPreviewFromImage(img){
+    const ctx = previewCanvas.getContext('2d');
+    const maxW = previewCanvas.clientWidth || 600;
+    const scale = Math.min(1, maxW / img.width);
+    previewCanvas.width = Math.floor(img.width * scale);
+    previewCanvas.height = Math.floor(img.height * scale);
+    ctx.imageSmoothingEnabled = true;
+    ctx.clearRect(0,0,previewCanvas.width,previewCanvas.height);
+    ctx.drawImage(img,0,0,previewCanvas.width,previewCanvas.height);
+  }
+
+  
+  function clearPreview(){
+    const ctx = previewCanvas.getContext('2d');
+    ctx.clearRect(0,0,previewCanvas.width,previewCanvas.height);
+    setProgress(0);
+  }
+
+async function runOCRFromFile(file){
+    try{
+      setProgress(0);
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      drawPreviewFromImage(img);
+
+      const w = await ensureWorker();
+      
+      // OCR on original image (better than scaled canvas)
+      await w.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '1' });
+      const { data } = await w.recognize(img);
+      const raw = (data?.text || '').trim();
+      // Convert to import text lines: name | code
+      const pairs = parsePairs(raw.replace(/\s+\|\s+/g,' | '));
+      if (!pairs.length){
+        alert('لم يتم استخراج أسماء/أكواد بشكل كافٍ. جرّب صورة أقرب للقائمة أو استخدم الاستيراد بالنص.');
+        setProgress(0);
+        URL.revokeObjectURL(url);
+        return;
+      }
+      textInput.value = pairs.map(p=>`${p.name} | ${p.code}`).join('\n');
+      pairs.forEach(upsertRow);
+      renderRows();
+      setProgress(100);
+      URL.revokeObjectURL(url);
+    }catch(e){
+      console.error(e);
+      alert('تعذر استخراج النص (قد يكون اتصال CDN أو صورة غير واضحة). استخدم الاستيراد بالنص.');
+      setProgress(0);
+    }
+  }
+
+  // Events
+  imageInput.addEventListener('change', (e)=>{
+    const file = e.target.files?.[0];
+    if (file) runOCRFromFile(file);
+    imageInput.value = '';
+  });
+
+  pasteZone.addEventListener('click', ()=> pasteZone.focus());
+
+  // Paste image via CTRL+V
+  document.addEventListener('paste', (e)=>{
+    const items = e.clipboardData?.items || [];
+    for (const it of items){
+      if (it.type && it.type.startsWith('image/')){
+        const file = it.getAsFile();
+        if (file){
+          runOCRFromFile(file);
+          e.preventDefault();
+          return;
+        }
+      }
+    }
+  });
+
+  importTextBtn.addEventListener('click', ()=>{
+    const items = parsePairs(textInput.value);
+    if (!items.length){ alert('الصق نص صحيح أولاً.'); return; }
+    items.forEach(upsertRow);
+    renderRows();
+  });
+
+  copyImportBtn.addEventListener('click', ()=> copyText(textInput.value || ''));
+
+  addRowBtn.addEventListener('click', ()=> openModal('add', null));
+
+  closeModalBtn.addEventListener('click', closeModal);
+  modal.addEventListener('click', (e)=>{ if (e.target === modal) closeModal(); });
+
+  saveRowBtn.addEventListener('click', ()=>{
+    const name = sanitizeArabicName(mName.value);
+    const code = bestCodeFromString(mCode.value) || sanitizeCode(mCode.value);
+    if (!name || !code){ alert('الاسم والكود مطلوبين'); return; }
+    const item = { id: editId || uid(), name, code, loc: mLoc.value, state: mState.value };
+    upsertRow(item);
+    renderRows();
+    closeModal();
+  });
+
+  rowsBody.addEventListener('click', (e)=>{
+    const btn = e.target.closest('button');
+    if (!btn) return;
+    const act = btn.dataset.act;
+    const id = btn.dataset.id;
+    const row = rows.find(r=>r.id===id);
+    if (act==='edit' && row) openModal('edit', row);
+    if (act==='del'){ removeRow(id); renderRows(); }
+  });
+
+  rowsBody.addEventListener('change', (e)=>{
+    const el = e.target;
+    const act = el.dataset.act;
+    const id = el.dataset.id;
+    const row = rows.find(r=>r.id===id);
+    if (!row) return;
+    if (act==='loc') row.loc = LOCS.includes(el.value)? el.value : 'لوس';
+    if (act==='state') row.state = STATES.includes(el.value)? el.value : 'جاهز';
+    renderRows();
+  });
+
+  [receiverName, receiverCode, deputyName, deputyCode].forEach(inp=>{
+    inp.addEventListener('input', updateFinal);
+  });
+
+  copyFinalBtn.addEventListener('click', ()=> copyText(finalOut.textContent || ''));
+
+  clearImageBtn.addEventListener('click', ()=>{ clearPreview(); });
+
+  clearAllBtn.addEventListener('click', ()=>{
+    rows = [];
+    renderRows();
+    textInput.value = '';
+    receiverName.value = '';
+    receiverCode.value = '';
+    deputyName.value = '';
+    deputyCode.value = '';
+    setProgress(0);
+  });
+
+  // Initial render
+  renderRows();
+  setProgress(0);
+})();
